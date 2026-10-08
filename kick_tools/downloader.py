@@ -30,22 +30,43 @@ class MediaDownloader:
             self.ffmpeg_exe = "ffmpeg"
 
 
+    def _parse_quality_resolution(self, quality):
+        if not quality:
+            return "480"
+        q_str = str(quality).lower().strip()
+        if "x" in q_str:
+            parts = q_str.split("x")
+            nums = []
+            for p in parts:
+                cleaned = "".join(c for c in p if c.isdigit())
+                if cleaned:
+                    nums.append(int(cleaned))
+            if nums:
+                return str(min(nums))
+        
+        cleaned = "".join(c for c in q_str if c.isdigit())
+        return cleaned if cleaned else "480"
+
     def download(self, url, quality="480p", start=None, end=None, output=None, audio_only=False, impersonate="chrome", download_subs=False, sub_lang="en"):
         """
         Downloads media using yt-dlp.
         """
         command = [
             "yt-dlp",
+            "--newline",
             "--downloader-args", "ffmpeg:-nostdin",
             "--postprocessor-args", "ffmpeg:-nostdin",
             "--remote-components", "ejs:github"
         ]
         
-        if not os.path.exists("cookies-youtube-com.txt"):
-            command.extend(["--cookies-from-browser", "firefox"])
-            command.extend(["--cookies", "cookies-youtube-com.txt"])
-        else:
-            command.extend(["--cookies", "cookies-youtube-com.txt"])
+        # For section downloads, omit cookies so YouTube serves fast HLS m3u8 playlists (5-second segment cuts)
+        # instead of hiding HLS and forcing slow 3-minute HTTP DASH range seeking.
+        if not (start or end):
+            if not os.path.exists("cookies-youtube-com.txt"):
+                command.extend(["--cookies-from-browser", "firefox"])
+                command.extend(["--cookies", "cookies-youtube-com.txt"])
+            else:
+                command.extend(["--cookies", "cookies-youtube-com.txt"])
                
         if self.ffmpeg_dir:
             command.extend(["--ffmpeg-location", self.ffmpeg_dir])
@@ -53,44 +74,33 @@ class MediaDownloader:
         if download_subs:
             command.extend(["--write-subs", "--write-auto-subs", "--sub-langs", sub_lang, "--convert-subs", "srt"])
         
-        height = quality.replace('p', '') if quality.endswith('p') else quality
+        res_val = self._parse_quality_resolution(quality)
         
         if audio_only:
-            command.extend(["-f", "bestaudio/best", "--extract-audio", "--audio-format", "mp3"])
+            command.extend(["-x", "--audio-format", "mp3"])
         else:
             if start or end:
-                # Prioritize m3u8 protocol for section downloads so yt-dlp fetches HLS segments instantly
-                # instead of causing FFmpeg to seek slowly over un-indexed HTTP streams.
-                command.extend(["-S", f"proto:m3u8,height:{height},vcodec:h264", "--merge-output-format", "mp4"])
+                # Force m3u8 protocol for section downloads so yt-dlp fetches HLS segments instantly in seconds
+                # instead of causing FFmpeg to seek slowly over un-indexed HTTP DASH streams.
+                command.extend(["-f", "bv[protocol*=m3u8]+ba[protocol*=m3u8]/bv*+ba/b", "-S", f"res:{res_val},vcodec:h264", "--merge-output-format", "mp4"])
             else:
-                command.extend(["-S", f"height:{height},vcodec:h264", "--merge-output-format", "mp4"])
+                command.extend(["-S", f"res:{res_val},vcodec:h264", "--merge-output-format", "mp4"])
 
         if output:
             command.extend(["-o", output])
-            actual_filename = output
+            target_output = output
         else:
             command.extend(["-o", "%(title).60B.%(ext)s", "--restrict-filenames"])
-            # Get the actual filename that yt-dlp will use
-            sim_cmd = ["yt-dlp", "--simulate", "--print", "filename", "--remote-components", "ejs:github"]
-            if os.path.exists("cookies-youtube-com.txt"):
-                sim_cmd.extend(["--cookies", "cookies-youtube-com.txt"])
-            elif os.path.exists("youtube_cookies.txt"):
-                sim_cmd.extend(["--cookies", "youtube_cookies.txt"])
-            if self.ffmpeg_dir:
-                sim_cmd.extend(["--ffmpeg-location", self.ffmpeg_dir])
-            if audio_only:
-                sim_cmd.extend(["-f", "bestaudio/best", "--extract-audio", "--audio-format", "mp3"])
-            else:
-                if start or end:
-                    sim_cmd.extend(["-S", f"proto:m3u8,height:{height},vcodec:h264", "--merge-output-format", "mp4"])
-                else:
-                    sim_cmd.extend(["-S", f"height:{height},vcodec:h264", "--merge-output-format", "mp4"])
-            sim_cmd.extend(["-o", "%(title).60B.%(ext)s", "--restrict-filenames", "--impersonate", impersonate, url])
+            target_output = None
+
+        exec_tmp_file = os.path.abspath(".last_downloaded.tmp")
+        if os.path.exists(exec_tmp_file):
             try:
-                res = subprocess.run(sim_cmd, check=True, capture_output=True, text=True, stdin=subprocess.DEVNULL)
-                actual_filename = res.stdout.strip().split('\n')[0]
-            except subprocess.CalledProcessError:
-                actual_filename = "downloaded_file"
+                os.remove(exec_tmp_file)
+            except Exception:
+                pass
+
+        command.extend(["--exec", f"echo {{}} > \"{exec_tmp_file}\""])
 
         pad_offset = 0.0
         if start or end:
@@ -112,9 +122,28 @@ class MediaDownloader:
         command.extend(["--impersonate", impersonate, "--force-overwrite"])
         command.append(url)
 
+        print(f"Downloading from {url} (quality: {quality}, target res: {res_val}p)...")
+        if start or end:
+            print(f"[INFO] Extracting clip section ({start or '0'} to {end or 'end'}) via fast HLS stream...")
         print(f"Running command: {' '.join(command)}")
+        sys.stdout.flush()
+
+        actual_filename = target_output
         try:
             subprocess.run(command, check=True, stdin=subprocess.DEVNULL)
+            
+            if not actual_filename and os.path.exists(exec_tmp_file):
+                try:
+                    with open(exec_tmp_file, "r", encoding="utf-8", errors="ignore") as f:
+                        line = f.read().strip().strip('"').strip("'")
+                        if line and os.path.exists(line):
+                            actual_filename = line
+                    os.remove(exec_tmp_file)
+                except Exception:
+                    pass
+
+            if not actual_filename or not os.path.exists(actual_filename):
+                actual_filename = target_output or "downloaded_file"
             
             # Post-process video section downloads:
             # Re-encode with ultrafast x264 starting from pad_offset (if padded), ensuring frame 0

@@ -90,6 +90,7 @@ def main():
     parser.add_argument("--end", help="End time in seconds or HH:MM:SS format (e.g., 00:02:45).", default=None)
     parser.add_argument("--output", help="Output filename for the audio (default: audio.mp3)", default="audio.mp3")
     parser.add_argument("--no-transcript", help="Skip the Whisper transcription.", action="store_true")
+    parser.add_argument("--no-summary", "--transcript-only", dest="no_summary", help="Skip LLM summarization (download audio and transcribe only).", action="store_true")
     parser.add_argument("--vocabulary", help="Names of guests, hosts, or context to help Whisper spell them correctly (e.g., 'Destiny, Sneako').", default="")
     parser.add_argument("--model", help="LLM model to use for summarization. Use 'gemma4' or another model name for Ollama, or 'gemini-3.5-flash' / 'gemini-1.5-flash' for Gemini (requires GEMINI_API_KEY environment variable).", default="gemma4")
     parser.add_argument("--whisper-model-size", help="Size of the Whisper model to use (e.g., base, small, medium, large, turbo).", default="turbo")
@@ -167,7 +168,9 @@ At the very end of your response, output a horizontal separator `---` followed b
             sys.exit(1)
 
     # 3. Automatic LLM API Call
-    if transcript:
+    if args.no_summary:
+        print("\nSkipping LLM summarization as --no-summary / --transcript-only was provided.")
+    elif transcript:
         model_name = args.model
         if model_name:
             print("\n" + "=" * 60)
