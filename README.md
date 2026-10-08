@@ -98,6 +98,27 @@ python summarize_video.py "https://www.youtube.com/watch?v=txgPfnXgzcE" `
     --vocabulary "use 'Jiang' instead of 'the speaker'" `
 ```
 python summarize_video.py "https://www.youtube.com/watch?v=txgPfnXgzcE" --vocabulary "use 'Jiang' instead of 'the speaker' "
+
+### Speaker Identification (Diarization)
+By default the transcript has no speaker information. Add `--diarize` to label who is speaking, using the original Whisper plus [pyannote.audio](https://github.com/pyannote/pyannote-audio). Transcript lines then look like `[00:01:23] SPEAKER_01: text`.
+
+**One-time setup:**
+1. `pip install pyannote.audio` (included in `requirements.txt`).
+2. Log in to [Hugging Face](https://huggingface.co) and accept the user conditions at [`pyannote/speaker-diarization-community-1`](https://hf.co/pyannote/speaker-diarization-community-1) (the model is gated; each account must accept it).
+3. Create a token at [hf.co/settings/tokens](https://hf.co/settings/tokens). A classic **Read** token works. A fine-grained token must allow access to public gated repos.
+4. Put it in `.env` (or the environment): `HF_TOKEN=hf_...`
+
+The models are downloaded once and then run locally.
+
+```powershell
+python summarize_video.py "URL" --diarize --speakers "Sneako,Jiang" --vocabulary "Sneako, Jiang"
+```
+
+- `--speakers` gives the real names. pyannote only produces anonymous labels (`SPEAKER_00`, `SPEAKER_01`), so the names are sent to the LLM, which maps labels to names from context (introductions, how people address each other). It also sets `--num-speakers` automatically to the number of names, which improves accuracy.
+- `--vocabulary` is still used for spelling and terminology (Whisper `initial_prompt`). It is not what identifies speakers.
+- If `HF_TOKEN` is missing or the model access fails, you get a warning and a normal transcript without speaker labels.
+- Diarization is not perfect on overlapping speech or very similar voices.
+
 ### Transcription Only (Skip Summarization)
 To download the audio and produce the Whisper transcript (`transcript.txt`) without calling the LLM for a summary:
 ```bash
@@ -123,6 +144,9 @@ python summarize_video.py --skip-step-to step-summary -vocabulary "Spell Name Ji
 - `--end`: End time for trimming (e.g., `00:02:45`). **Note:** Both `--start` and `--end` must be provided to clip the video correctly.
 - `--output`: Name of the temporary audio file (default: `audio.mp3`).
 - `--vocabulary`: Specific names or context to help Whisper transcribe better (This is also fed to the LLM to establish prompt context).
+- `--diarize`: Label speakers (`SPEAKER_00`, ...) using pyannote.audio. Requires `HF_TOKEN` (see above).
+- `--speakers`: Comma-separated real speaker names (e.g., `"Sneako,Jiang"`) given to the LLM to map labels to names.
+- `--num-speakers`: Exact number of speakers for diarization. Defaults to the number of names in `--speakers`.
 - `--model`: The LLM model to use for summarization (default: `gemma4`).
   - To use **Ollama**, pass any local model name (e.g., `gemma4`, `llama3`).
   - To use **Gemini**, pass any model name starting with `gemini` (e.g., `gemini`, `gemini-3.5-flash`, `gemini-1.5-flash`). This requires setting the `GEMINI_API_KEY` environment variable.

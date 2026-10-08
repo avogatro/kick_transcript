@@ -6,3 +6,4 @@ torch
 torchvision
 torchaudio
 google-genai
+pyannote.audio

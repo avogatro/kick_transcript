@@ -3,8 +3,34 @@ import sys
 import os
 from kick_tools.utils import parse_time_to_seconds
 from kick_tools.downloader import MediaDownloader
-from kick_tools.transcriber import WhisperTranscriber
+from kick_tools.transcriber import WhisperTranscriber, DiarizedWhisperTranscriber
 from kick_tools.llm import OllamaClient
+
+def get_hf_token():
+    token = os.environ.get("HF_TOKEN")
+    if token:
+        return token
+    if os.path.exists(".env"):
+        with open(".env", "r", encoding="utf-8") as f:
+            for line in f:
+                if "=" in line:
+                    key, val = line.strip().split("=", 1)
+                    if key.strip() == "HF_TOKEN":
+                        return val.strip().strip('"').strip("'") or None
+    return None
+
+def parse_speaker_map(text):
+    """'SPEAKER_01=Sneako, 0=Jiang' -> {'SPEAKER_01': 'Sneako', 'SPEAKER_00': 'Jiang'}"""
+    mapping = {}
+    for part in (text or "").split(","):
+        if "=" not in part:
+            continue
+        label, name = (p.strip() for p in part.split("=", 1))
+        if label.isdigit():
+            label = f"SPEAKER_{int(label):02d}"
+        if label and name:
+            mapping[label.upper()] = name
+    return mapping
 
 def get_or_prompt_gemini_api_key():
     # 1. Check environment variable
@@ -93,6 +119,14 @@ def main():
     parser.add_argument("--no-summary", "--transcript-only", dest="no_summary", help="Skip LLM summarization (download audio and transcribe only).", action="store_true")
     parser.add_argument("--vocabulary", help="Names of guests, hosts, or context to help Whisper spell them correctly (e.g., 'Destiny, Sneako').", default="")
     parser.add_argument("--model", help="LLM model to use for summarization. Use 'gemma4' or another model name for Ollama, or 'gemini-3.5-flash' / 'gemini-1.5-flash' for Gemini (requires GEMINI_API_KEY environment variable).", default="gemma4")
+    parser.add_argument("--diarize", help="Label speakers using Whisper + pyannote.audio (needs HF_TOKEN in env or .env).", action="store_true")
+    parser.add_argument("--speakers", help="Comma-separated real speaker names (e.g., 'Sneako,Jiang'). Sent to the LLM to map SPEAKER_xx labels to names.", default="")
+    parser.add_argument("--num-speakers", type=int, help="Exact number of speakers (improves diarization). Defaults to the count of --speakers if given.", default=None)
+    parser.add_argument("--voices-dir", help="Folder of reference voice samples; file name = speaker name (e.g., voices/Jiang.mp3). Used to auto-identify speakers.", default="voices")
+    parser.add_argument("--speaker-map", help="Manually map diarization labels to names, e.g. 'SPEAKER_01=Sneako,SPEAKER_00=Jiang' (or '1=Sneako,0=Jiang'). Overrides voice matching.", default="")
+    parser.add_argument("--voice-threshold", type=float, help="Max cosine distance to accept a voice match (lower = stricter). Default 0.6.", default=0.6)
+    parser.add_argument("--save-voices", help="Save audio of speakers named in --speaker-map into --voices-dir so they are recognized automatically next time.", action="store_true")
+    parser.add_argument("--debug-speakers", help="Write transcript_debug.txt (per-line speaker share %%) and diarization_turns.txt (raw pyannote turns) to inspect speaker assignment.", action="store_true")
     parser.add_argument("--whisper-model-size", help="Size of the Whisper model to use (e.g., base, small, medium, large, turbo).", default="turbo")
     parser.add_argument("--skip-step-to", choices=["step-transcription", "step-summary"], help="Skip directly to transcription or summarization step.", default=None)
     
@@ -129,6 +163,22 @@ At the very end of your response, output a horizontal separator `---` followed b
     )
     
     args = parser.parse_args()
+
+    if args.speakers:
+        names = [s.strip() for s in args.speakers.split(",") if s.strip()]
+        if args.num_speakers is None and args.diarize:
+            args.num_speakers = len(names)
+        args.prompt += (
+            f"\n\nSpeaker info: the transcript lines may be prefixed with diarization labels like SPEAKER_00 or with already-identified real names. "
+            f"The real speakers are: {', '.join(names)}. Infer which label is which person from introductions "
+            f"and context, then use their real names and attribute statements to the correct speaker in the notes. "
+            f"If unsure, say so rather than guessing.\n"
+        )
+    elif args.diarize:
+        args.prompt += (
+            "\n\nSpeaker info: transcript lines are prefixed with diarization labels like SPEAKER_00. "
+            "Infer real names from context where possible and attribute statements to speakers.\n"
+        )
     
     video_path = args.output
     downloader = MediaDownloader()
@@ -147,7 +197,17 @@ At the very end of your response, output a horizontal separator `---` followed b
     transcript = ""
     if args.skip_step_to != "step-summary":
         if not args.no_transcript:
-            transcriber = WhisperTranscriber(model_size=args.whisper_model_size)
+            if args.diarize:
+                transcriber = DiarizedWhisperTranscriber(model_size=args.whisper_model_size,
+                                                         hf_token=get_hf_token(),
+                                                         num_speakers=args.num_speakers,
+                                                         voices_dir=args.voices_dir,
+                                                         speaker_map=parse_speaker_map(args.speaker_map),
+                                                         voice_threshold=args.voice_threshold,
+                                                         save_voices=args.save_voices,
+                                                         debug=args.debug_speakers)
+            else:
+                transcriber = WhisperTranscriber(model_size=args.whisper_model_size)
             transcript, _ = transcriber.transcribe(video_path, vocabulary=args.vocabulary)
             
             transcript_filename = "transcript.txt"
