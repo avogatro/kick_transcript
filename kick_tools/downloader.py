@@ -62,11 +62,10 @@ class MediaDownloader:
         # For section downloads, omit cookies so YouTube serves fast HLS m3u8 playlists (5-second segment cuts)
         # instead of hiding HLS and forcing slow 3-minute HTTP DASH range seeking.
         if not (start or end):
-            if not os.path.exists("cookies-youtube-com.txt"):
-                command.extend(["--cookies-from-browser", "firefox"])
+            if os.path.exists("cookies-youtube-com.txt"):
                 command.extend(["--cookies", "cookies-youtube-com.txt"])
-            else:
-                command.extend(["--cookies", "cookies-youtube-com.txt"])
+            elif os.path.exists("youtube_cookies.txt"):
+                command.extend(["--cookies", "youtube_cookies.txt"])
                
         if self.ffmpeg_dir:
             command.extend(["--ffmpeg-location", self.ffmpeg_dir])

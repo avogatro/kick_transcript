@@ -95,9 +95,23 @@ python summarize_video.py "https://kick.com/sneako/videos/video-id-here" `
 
 ```powershell
 python summarize_video.py "https://www.youtube.com/watch?v=txgPfnXgzcE" `
-    --vocabulary "use 'Jiang' instead of 'the speaker'" `
+    --vocabulary "use 'Jiang' instead of 'the speaker'"
 ```
-python summarize_video.py "https://www.youtube.com/watch?v=txgPfnXgzcE" --vocabulary "use 'Jiang' instead of 'the speaker' "
+
+### Fast YouTube Transcript (Bypass Whisper & Audio Download)
+If summarizing a YouTube video that already has manual or auto-generated captions, you can "turn Whisper off" with `--no-whisper` (or `--youtube-transcript`).
+This downloads the official/auto transcript in seconds via `youtube-transcript-api` without downloading the audio file or running Whisper:
+```powershell
+python summarize_video.py "https://www.youtube.com/watch?v=txgPfnXgzcE" --no-whisper --model gemini
+```
+You can also clip the timestamps and it will instantly slice the captions:
+```powershell
+python summarize_video.py "https://www.youtube.com/watch?v=txgPfnXgzcE" `
+    --no-whisper `
+    --start 00:05:00 `
+    --end 00:15:00 `
+    --model gemini
+```
 
 ### Speaker Identification (Diarization)
 By default the transcript has no speaker information. Add `--diarize` to label who is speaking, using the original Whisper plus [pyannote.audio](https://github.com/pyannote/pyannote-audio). Transcript lines then look like `[00:01:23] SPEAKER_01: text`.

@@ -5,6 +5,11 @@ from kick_tools.utils import parse_time_to_seconds
 from kick_tools.downloader import MediaDownloader
 from kick_tools.transcriber import WhisperTranscriber, DiarizedWhisperTranscriber
 from kick_tools.llm import OllamaClient
+from kick_tools.youtube_transcript import (
+    extract_youtube_video_id,
+    fetch_youtube_transcript,
+    filter_segments
+)
 
 def get_hf_token():
     token = os.environ.get("HF_TOKEN")
@@ -116,6 +121,8 @@ def main():
     parser.add_argument("--end", help="End time in seconds or HH:MM:SS format (e.g., 00:02:45).", default=None)
     parser.add_argument("--output", help="Output filename for the audio (default: audio.mp3)", default="audio.mp3")
     parser.add_argument("--no-transcript", help="Skip the Whisper transcription.", action="store_true")
+    parser.add_argument("--no-whisper", "--youtube-transcript", dest="no_whisper", help="Turn Whisper off / fetch transcript directly from YouTube using YouTube Transcript API (fast, no audio download needed).", action="store_true")
+    parser.add_argument("--lang", help="Preferred subtitle/transcript language for YouTube (default: en).", default="en")
     parser.add_argument("--no-summary", "--transcript-only", dest="no_summary", help="Skip LLM summarization (download audio and transcribe only).", action="store_true")
     parser.add_argument("--vocabulary", help="Names of guests, hosts, or context to help Whisper spell them correctly (e.g., 'Destiny, Sneako').", default="")
     parser.add_argument("--model", help="LLM model to use for summarization. Use 'gemma4' or another model name for Ollama, or 'gemini-3.5-flash' / 'gemini-1.5-flash' for Gemini (requires GEMINI_API_KEY environment variable).", default="gemma4")
@@ -182,50 +189,75 @@ At the very end of your response, output a horizontal separator `---` followed b
     
     video_path = args.output
     downloader = MediaDownloader()
+    transcript = ""
     
-    # 1. Download / Clip Video
-    if args.skip_step_to not in ["step-transcription", "step-summary"]:
+    is_yt = bool(extract_youtube_video_id(args.url)) if args.url else False
+    use_yt_transcript = is_yt and (args.no_whisper or (args.no_transcript and not args.no_summary))
+    
+    # Fast path: Direct YouTube transcript without Whisper or audio download
+    if use_yt_transcript and args.skip_step_to != "step-summary":
+        print(f"\n[INFO] YouTube video detected. Fetching transcript directly via YouTube Transcript API for '{args.url}'...")
+        try:
+            segments, transcript = fetch_youtube_transcript(args.url, languages=[args.lang, "en"])
+            if args.start or args.end:
+                segments, transcript = filter_segments(segments, start_time=args.start, end_time=args.end)
+            
+            transcript_filename = "transcript.txt"
+            with open(transcript_filename, "w", encoding="utf-8") as f:
+                f.write(transcript)
+            print(f"Transcript ({len(segments)} snippets) saved locally to '{os.path.abspath(transcript_filename)}'.\n")
+        except Exception as e:
+            print(f"Warning: Failed to fetch YouTube transcript directly ({e}).", file=sys.stderr)
+            if args.no_whisper:
+                print("Error: --no-whisper was specified and direct YouTube transcript retrieval failed.", file=sys.stderr)
+                sys.exit(1)
+            print("Falling back to downloading audio and using Whisper...")
+            use_yt_transcript = False
+            transcript = ""
+
+    # 1. Download / Clip Video (only if transcript wasn't already fetched or if user explicitly skipped steps)
+    if not transcript and args.skip_step_to not in ["step-transcription", "step-summary"]:
         if not args.url:
             parser.error("url argument is required unless --skip-step-to is provided.")
         video_path = downloader.download(args.url, start=args.start, end=args.end, output=args.output, audio_only=True)
         if not video_path:
             sys.exit(1)
-    else:
+    elif args.skip_step_to in ["step-transcription", "step-summary"]:
         print(f"Skipping video download based on --skip-step-to. Assuming video exists at '{video_path}' if needed.")
     
-    # 2. Transcribe and Generate Prompt
-    transcript = ""
-    if args.skip_step_to != "step-summary":
-        if not args.no_transcript:
-            if args.diarize:
-                transcriber = DiarizedWhisperTranscriber(model_size=args.whisper_model_size,
-                                                         hf_token=get_hf_token(),
-                                                         num_speakers=args.num_speakers,
-                                                         voices_dir=args.voices_dir,
-                                                         speaker_map=parse_speaker_map(args.speaker_map),
-                                                         voice_threshold=args.voice_threshold,
-                                                         save_voices=args.save_voices,
-                                                         debug=args.debug_speakers)
+    # 2. Transcribe and Generate Prompt (if not already fetched via YouTube transcript)
+    if not transcript:
+        if args.skip_step_to != "step-summary":
+            if not args.no_transcript:
+                if args.diarize:
+                    transcriber = DiarizedWhisperTranscriber(model_size=args.whisper_model_size,
+                                                             hf_token=get_hf_token(),
+                                                             num_speakers=args.num_speakers,
+                                                             voices_dir=args.voices_dir,
+                                                             speaker_map=parse_speaker_map(args.speaker_map),
+                                                             voice_threshold=args.voice_threshold,
+                                                             save_voices=args.save_voices,
+                                                             debug=args.debug_speakers)
+                else:
+                    transcriber = WhisperTranscriber(model_size=args.whisper_model_size)
+                transcript, _ = transcriber.transcribe(video_path, vocabulary=args.vocabulary)
+                
+                transcript_filename = "transcript.txt"
+                with open(transcript_filename, "w", encoding="utf-8") as f:
+                    f.write(transcript)
+                
+                print(f"Transcript saved locally to '{os.path.abspath(transcript_filename)}'.\n")
             else:
-                transcriber = WhisperTranscriber(model_size=args.whisper_model_size)
-            transcript, _ = transcriber.transcribe(video_path, vocabulary=args.vocabulary)
-            
-            transcript_filename = "transcript.txt"
-            with open(transcript_filename, "w", encoding="utf-8") as f:
-                f.write(transcript)
-            
-            print(f"Transcript saved locally to '{os.path.abspath(transcript_filename)}'.\n")
+                print("\nSkipping transcription as --no-transcript was provided.")
         else:
-            print("\nSkipping transcription as --no-transcript was provided.")
-    else:
-        print("\nSkipping transcription step. Loading existing transcript from 'transcript.txt'...")
-        try:
-            with open("transcript.txt", "r", encoding="utf-8") as f:
-                transcript = f.read()
-                print(transcript)
-        except FileNotFoundError:
-            print("Error: 'transcript.txt' not found. Cannot skip to summary.", file=sys.stderr)
-            sys.exit(1)
+            print("\nSkipping transcription step. Loading existing transcript from 'transcript.txt'...")
+            try:
+                with open("transcript.txt", "r", encoding="utf-8") as f:
+                    transcript = f.read()
+                    print(transcript)
+            except FileNotFoundError:
+                print("Error: 'transcript.txt' not found. Cannot skip to summary.", file=sys.stderr)
+                sys.exit(1)
 
     # 3. Automatic LLM API Call
     if args.no_summary:

@@ -67,17 +67,22 @@ Want to name the file yourself rather than using the video title? Specify an out
 python video_audio_downloader.py "https://www.youtube.com/watch?v=YOUR_URL" --output "my_funny_clip.mp4"
 ```
 
-### 6. Subtitles (`--subs`, `--embed-subs`, `--burn-subs`, `--edit-subs`, `--burn-color`, `--burn-bg`)
-You can download subtitles natively with `yt-dlp` and embed them accurately, even when combining clipping and speed adjustments!
-- `--subs`: Only downloads the external `.srt` file.
+### 6. Subtitles (`--subs`, `--subs-only`, `--embed-subs`, `--burn-subs`, `--edit-subs`, `--burn-color`, `--burn-bg`)
+You can download subtitles and embed or burn them accurately, even when combining clipping and speed adjustments!
+For YouTube videos, subtitles are fetched directly and reliably using `youtube-transcript-api` (bypassing YouTube 429 rate limits, bot detection, and browser cookie locks).
+- `--subs`: Saves the subtitle `.srt` file alongside the video.
+- `--subs-only`: Fast path: downloads `.srt` and `.txt` subtitles/transcript immediately without downloading the video.
 - `--embed-subs`: Soft-embeds the `.srt` subtitles into the resulting `.mp4` file as a toggleable track.
 - `--burn-subs`: Hard-burns the subtitles directly into the video pixels permanently (requires re-encoding the video).
-- `--burn-color`: Sets the text color when using `--burn-subs` (e.g. `yellow`, `white`, `green`). Default is `white`.
+- `--burn-color`: Sets the text color when using `--burn-subs` (e.g. `yellow`, `white`, `green`). Default is `yellow`.
 - `--burn-bg`: Draws a solid black background box behind the burned subtitles. Perfect for hiding existing hardcoded text!
 - `--edit-subs`: Pauses the downloader right before embedding/burning so you can manually correct the downloaded `.srt` file!
 
 ```powershell
-# Automatically download and permanently hard-burn YELLOW subtitles into the video
+# Instantly grab subtitles/transcript without downloading video:
+python video_audio_downloader.py "https://www.youtube.com/watch?v=YOUR_URL" --subs-only
+
+# Automatically download and permanently hard-burn YELLOW subtitles into the video:
 python video_audio_downloader.py "https://www.youtube.com/watch?v=YOUR_URL" --burn-subs --burn-color yellow --burn-bg
 ```
 

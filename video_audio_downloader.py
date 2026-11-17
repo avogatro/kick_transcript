@@ -7,6 +7,12 @@ from kick_tools.utils import parse_time_to_seconds, format_timestamp
 from kick_tools.downloader import MediaDownloader
 from kick_tools.transcriber import WhisperTranscriber, generate_srt
 from kick_tools.llm import OllamaClient
+from kick_tools.youtube_transcript import (
+    extract_youtube_video_id,
+    fetch_youtube_transcript,
+    segments_to_srt,
+    filter_segments
+)
 
 def process_srt_file(input_file, output_file, start_offset=0.0, speed=1.0, end_time=None):
     # This remains here as it's specific to SRT file post-processing for speed/offset
@@ -65,7 +71,38 @@ def process_srt_file(input_file, output_file, start_offset=0.0, speed=1.0, end_t
 
 def run_downloader(args):
     downloader = MediaDownloader()
+    is_yt = bool(extract_youtube_video_id(args.url)) if args.url else False
     
+    # Fast path: Subtitles only without downloading video
+    if getattr(args, "subs_only", False):
+        if not args.url:
+            print("Error: You must provide a URL when using --subs-only.", file=sys.stderr)
+            sys.exit(1)
+        if is_yt:
+            print(f"Fetching YouTube transcript via YouTube Transcript API for '{args.url}'...")
+            try:
+                segments, full_text = fetch_youtube_transcript(args.url, languages=[args.sub_lang, "en"])
+                start_offset = parse_time_to_seconds(args.start)
+                end_seconds = parse_time_to_seconds(args.end) if args.end else None
+                srt_content = segments_to_srt(segments, start_offset=start_offset, speed=args.speed, end_time=end_seconds)
+                
+                vid_id = extract_youtube_video_id(args.url) or "youtube_subtitles"
+                out_base = os.path.splitext(args.output)[0] if args.output else vid_id
+                srt_path = f"{out_base}.srt"
+                txt_path = f"{out_base}.txt"
+                
+                with open(srt_path, "w", encoding="utf-8") as f:
+                    f.write(srt_content)
+                with open(txt_path, "w", encoding="utf-8") as f:
+                    f.write(full_text)
+                print(f"Subtitles successfully saved to '{os.path.abspath(srt_path)}' and '{os.path.abspath(txt_path)}'.")
+                return
+            except Exception as e:
+                print(f"Error fetching YouTube transcript directly: {e}", file=sys.stderr)
+                sys.exit(1)
+        else:
+            print("Notice: --subs-only via direct transcript API is currently only supported for YouTube URLs. Proceeding with yt-dlp...")
+
     if args.local_video:
         if not os.path.exists(args.local_video):
             print(f"Error: Local video '{args.local_video}' not found.", file=sys.stderr)
@@ -76,8 +113,8 @@ def run_downloader(args):
             print("Error: You must provide a URL or use --local-video.", file=sys.stderr)
             sys.exit(1)
         
-        # Simplified output resolution for refactor
-        download_subs = not args.whisper_subs and (args.subs or args.embed_subs or args.edit_subs or args.burn_subs)
+        # Don't ask yt-dlp to download subtitles if we can fetch them reliably via YouTube Transcript API
+        download_subs = (not args.whisper_subs and not is_yt) and (args.subs or args.embed_subs or args.edit_subs or args.burn_subs)
         downloaded_file = downloader.download(
             url=args.url,
             quality=args.quality,
@@ -130,23 +167,53 @@ def run_downloader(args):
                 with open(processed_srt, 'w', encoding='utf-8') as f:
                     f.write("\n\n".join(translated_blocks) + "\n")
         else:
-            # Look for yt-dlp downloaded subs
-            possible_srt_paths = [f"{downloaded_file}.{args.sub_lang}.srt", f"{base}.{args.sub_lang}.srt"]
-            original_srt = next((p for p in possible_srt_paths if os.path.exists(p)), None)
+            start_offset = parse_time_to_seconds(args.start)
+            end_seconds = parse_time_to_seconds(args.end) if args.end else None
             
-            if original_srt:
-                start_offset = parse_time_to_seconds(args.start)
-                end_seconds = parse_time_to_seconds(args.end) if args.end else None
-                process_srt_file(original_srt, processed_srt, start_offset=start_offset, speed=args.speed, end_time=end_seconds)
-                has_valid_srt = True
+            # Primary: Try YouTube Transcript API for YouTube URLs
+            if is_yt:
+                print(f"Fetching YouTube transcript via YouTube Transcript API for '{args.url}'...")
+                try:
+                    segments, _ = fetch_youtube_transcript(args.url, languages=[args.sub_lang, "en"])
+                    srt_content = segments_to_srt(segments, start_offset=start_offset, speed=args.speed, end_time=end_seconds)
+                    with open(processed_srt, "w", encoding="utf-8") as f:
+                        f.write(srt_content)
+                    has_valid_srt = True
+                    print(f"Successfully generated subtitles via YouTube Transcript API -> '{processed_srt}'")
+                except Exception as e:
+                    print(f"Warning: YouTube Transcript API could not fetch captions ({e}). Checking yt-dlp...", file=sys.stderr)
+
+            # Secondary: Look for yt-dlp downloaded subs
+            if not has_valid_srt:
+                import glob
+                possible_srt_paths = [
+                    f"{downloaded_file}.{args.sub_lang}.srt",
+                    f"{base}.{args.sub_lang}.srt",
+                    f"{base}.srt",
+                    *glob.glob(f"{glob.escape(base)}*.srt")
+                ]
+                original_srt = next((p for p in possible_srt_paths if os.path.exists(p) and p != processed_srt), None)
+                
+                if original_srt:
+                    process_srt_file(original_srt, processed_srt, start_offset=start_offset, speed=args.speed, end_time=end_seconds)
+                    has_valid_srt = True
 
         if has_valid_srt:
+            # If user wanted standalone subs (--subs), also write a clean copy
+            if args.subs:
+                clean_srt = f"{base}.srt"
+                if os.path.abspath(processed_srt) != os.path.abspath(clean_srt):
+                    shutil.copyfile(processed_srt, clean_srt)
+                    print(f"Subtitles saved to '{clean_srt}'.")
+
             if args.edit_subs:
                 input(f"Press Enter here when you are ready to continue after editing {processed_srt}... ")
             
             if (args.embed_subs or args.burn_subs) and not args.audio_only:
                 action = "burn" if args.burn_subs else "embed"
                 downloader.process_subtitles(downloaded_file, processed_srt, action=action, burn_color=args.burn_color, burn_bg=args.burn_bg)
+        else:
+            print(f"Warning: No subtitles could be retrieved for '{args.url}'. Tip: Pass --whisper-subs to transcribe using local Whisper AI.", file=sys.stderr)
 
 def main():
     parser = argparse.ArgumentParser(description="Download strings and videos using yt-dlp with simple arguments.")
@@ -160,6 +227,7 @@ def main():
     parser.add_argument("--audio-only", help="Download audio only and bypass video download.", action="store_true")
     parser.add_argument("--speed", help="Speed to play the video/audio at (e.g., 1.5, 2.0). Default is 1.0 (normal).", type=float, default=1.0)
     parser.add_argument("--subs", help="Download subtitles (default lang: en).", action="store_true")
+    parser.add_argument("--subs-only", help="Only download subtitles/transcript without downloading video.", action="store_true")
     parser.add_argument("--embed-subs", help="Automatically embed the subtitles into the final video file as soft subtitles.", action="store_true")
     parser.add_argument("--burn-subs", help="Hard burn the subtitles directly into the video pixels (re-encodes video).", action="store_true")
     parser.add_argument("--edit-subs", help="Pause the script to let you manually edit the downloaded .srt file before embedding/burning.", action="store_true")

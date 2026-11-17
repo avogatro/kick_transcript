@@ -7,3 +7,5 @@ torchvision
 torchaudio
 google-genai
 pyannote.audio
+youtube-transcript-api
+requests
