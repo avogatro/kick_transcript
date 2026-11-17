@@ -55,6 +55,7 @@ class MediaDownloader:
             "yt-dlp",
             "--newline",
             "--downloader-args", "ffmpeg:-nostdin",
+            "--downloader-args", "ffmpeg_i:-allowed_segment_extensions ALL",
             "--postprocessor-args", "ffmpeg:-nostdin",
             "--remote-components", "ejs:github"
         ]
