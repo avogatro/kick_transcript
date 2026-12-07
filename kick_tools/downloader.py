@@ -55,10 +55,11 @@ class MediaDownloader:
             "yt-dlp",
             "--newline",
             "--downloader-args", "ffmpeg:-nostdin",
-            "--downloader-args", "ffmpeg_i:-allowed_segment_extensions ALL",
             "--postprocessor-args", "ffmpeg:-nostdin",
             "--remote-components", "ejs:github"
         ]
+        if "kick.com" in url.lower():
+            command.extend(["--downloader-args", "ffmpeg_i:-allowed_segment_extensions ALL -extension_picky 0"])
         
         # For section downloads, omit cookies so YouTube serves fast HLS m3u8 playlists (5-second segment cuts)
         # instead of hiding HLS and forcing slow 3-minute HTTP DASH range seeking.
