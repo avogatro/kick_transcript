@@ -3,6 +3,7 @@ import sys
 import os
 import re
 import shutil
+import subprocess
 from kick_tools.utils import parse_time_to_seconds, format_timestamp
 from kick_tools.downloader import MediaDownloader
 from kick_tools.transcriber import WhisperTranscriber, generate_srt
@@ -68,6 +69,18 @@ def process_srt_file(input_file, output_file, start_offset=0.0, speed=1.0, end_t
 
     with open(output_file, 'w', encoding='utf-8') as f:
         f.write("\n\n".join(new_blocks) + "\n")
+
+def _transcribe_with_qwen(media_path, output_srt_path, diarize_subs=False):
+    """Run transcribe_qwen_nemotron.py (in E:\\.venv-asr) to generate an SRT file."""
+    script_path = os.path.join(os.path.dirname(os.path.abspath(__file__)), "transcribe_qwen_nemotron.py")
+    venv_python = r"E:\.venv-asr\Scripts\python.exe"
+    python_exe = venv_python if os.path.exists(venv_python) else sys.executable
+
+    cmd = [python_exe, script_path, media_path, "--output", output_srt_path, "--srt-only"]
+    if not diarize_subs:
+        cmd.append("--no-speaker-prefix")
+    subprocess.run(cmd, check=True)
+
 
 def run_downloader(args):
     downloader = MediaDownloader()
@@ -140,12 +153,15 @@ def run_downloader(args):
         has_valid_srt = False
         
         if args.whisper_subs:
-            transcriber = WhisperTranscriber(model_size=args.whisper_model)
-            _, segments = transcriber.transcribe(downloaded_file)
-            srt_content = generate_srt(segments)
-            
-            with open(processed_srt, "w", encoding="utf-8") as f:
-                f.write(srt_content)
+            if args.asr_engine == "qwen":
+                _transcribe_with_qwen(downloaded_file, processed_srt, diarize_subs=args.diarize_subs)
+            else:
+                transcriber = WhisperTranscriber(model_size=args.whisper_model)
+                _, segments = transcriber.transcribe(downloaded_file)
+                srt_content = generate_srt(segments)
+
+                with open(processed_srt, "w", encoding="utf-8") as f:
+                    f.write(srt_content)
             has_valid_srt = True
             
             if args.translate_to.lower() != "english":
@@ -233,8 +249,10 @@ def main():
     parser.add_argument("--edit-subs", help="Pause the script to let you manually edit the downloaded .srt file before embedding/burning.", action="store_true")
     parser.add_argument("--sub-lang", help="Subtitle language to download. Default: en", default="en")
     parser.add_argument("--burn-color", help="Color of the text when using --burn-subs (e.g. 'yellow', 'white', 'green', 'red'). Default: yellow", default="yellow")
-    parser.add_argument("--whisper-subs", help="Use local Whisper AI to transcribe audio instead of downloading yt-dlp subtitles.", action="store_true")
-    parser.add_argument("--whisper-model", help="Whisper model to use (default: turbo).", default="turbo")
+    parser.add_argument("--whisper-subs", "--transcribe", dest="whisper_subs", help="Transcribe audio locally instead of downloading yt-dlp subtitles (uses --asr-engine, default: qwen).", action="store_true")
+    parser.add_argument("--asr-engine", choices=["qwen", "whisper"], default="qwen", help="Local transcription engine when using --whisper-subs / --transcribe (default: qwen).")
+    parser.add_argument("--diarize-subs", help="Keep 'SPEAKER_XX: ' labels in Qwen+Nemotron subtitles.", action="store_true")
+    parser.add_argument("--whisper-model", help="Whisper model to use when --asr-engine whisper is selected (default: turbo).", default="turbo")
     parser.add_argument("--translate-to", help="Target language to translate subtitles to via Whisper/Ollama (default: English).", default="English")
     parser.add_argument("--translation-model", help="Ollama model for translation if not English.", default="gemma4")
     parser.add_argument("--burn-bg", help="Draw a solid black background behind burned subtitles (useful for hiding hardcoded text).", action="store_true")
